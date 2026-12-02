@@ -2,7 +2,9 @@ package io.github.eminbayramov.openshade.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,7 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -391,19 +398,67 @@ private fun HyperTileGrid(tiles: List<Tile>, actions: ShadeActions) {
 /** Keeps the panel fully opaque while it covers the stock shade, then lets the wallpaper show through. */
 private fun glassBackgroundAlpha(alpha: Float): Float = (1f - (1f - alpha) * 2.5f).coerceIn(0.12f, 1f)
 
-private val GlassFill = Color.White.copy(alpha = 0.16f)
-private val WarmGlassFill = Color(0xFFFFD60A).copy(alpha = 0.28f)
+private val GlassFill = Color.White.copy(alpha = 0.14f)
+private val WarmGlassFill = Color(0xFFFFD60A).copy(alpha = 0.26f)
 
+/**
+ * Draws a piece of "liquid glass": a soft drop shadow, a translucent body that is lighter at the top,
+ * a thick bright inner edge (the glass thickness), a diagonal specular rim and a sheen in the corner.
+ * The wallpaper is blurred by the window itself, so this only has to paint the glass on top of it.
+ */
 private fun Modifier.glass(shape: Shape, fill: Color = GlassFill): Modifier = this
+    .shadow(14.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.35f))
     .clip(shape)
     .background(fill)
-    .border(
-        1.dp,
-        Brush.linearGradient(
-            listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.3f))
-        ),
-        shape,
+    .drawBehind {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val w = size.width
+        val h = size.height
+
+        // Lighter top, slightly darker bottom: gives the body some volume.
+        drawOutline(
+            outline,
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.Transparent, Color.Black.copy(alpha = 0.10f))),
+        )
+        // Thick inner edge that fades inwards (the bright "lip" where glass refracts light).
+        for ((width, alpha) in listOf(14.dp to 0.05f, 9.dp to 0.07f, 5.dp to 0.10f)) {
+            drawOutline(outline, Color.White.copy(alpha = alpha), style = Stroke(width.toPx() * 2))
+        }
+        // Sheen in the top-left corner.
+        drawOutline(
+            outline,
+            Brush.radialGradient(
+                listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
+                center = Offset(w * 0.22f, h * 0.10f),
+                radius = maxOf(w, h) * 0.75f,
+            ),
+        )
+        // Specular rim, bright on the top-left and bottom-right edges.
+        drawOutline(
+            outline,
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.95f),
+                0.30f to Color.White.copy(alpha = 0.12f),
+                0.70f to Color.White.copy(alpha = 0.10f),
+                1f to Color.White.copy(alpha = 0.70f),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            ),
+            style = Stroke(1.5.dp.toPx() * 2),
+        )
+    }
+
+/** Springy "liquid" press: the glass squishes slightly while it is held. */
+@Composable
+private fun Modifier.liquidPress(source: MutableInteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.92f else 1f,
+        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "press",
     )
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
 
 @Composable
 private fun IosContent(state: ShadeState, actions: ShadeActions) {
@@ -557,11 +612,13 @@ private fun IosButton(
     onClick: () -> Unit,
 ) {
     val onAccent = if (accent == Color.White) Color(0xFF1C1C1E) else Color.White
+    val source = remember { MutableInteractionSource() }
     Box(
         Modifier
             .size(size)
-            .glass(CircleShape, if (active) accent else fill)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .liquidPress(source)
+            .glass(CircleShape, if (active) accent.copy(alpha = 0.92f) else fill)
+            .combinedClickable(interactionSource = source, indication = null, onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = description, tint = if (active) onAccent else Color.White, modifier = Modifier.size(size * 0.42f))
@@ -572,11 +629,15 @@ private fun IosButton(
 @Composable
 private fun IosFocusPill(tile: Tile, width: Dp, height: Dp, actions: ShadeActions) {
     val purple = Color(0xFF5E5CE6)
+    val source = remember { MutableInteractionSource() }
     Row(
         Modifier
             .size(width, height)
-            .glass(RoundedCornerShape(height / 2), if (tile.active) purple.copy(alpha = 0.85f) else GlassFill)
+            .liquidPress(source)
+            .glass(RoundedCornerShape(height / 2), if (tile.active) purple.copy(alpha = 0.9f) else GlassFill)
             .combinedClickable(
+                interactionSource = source,
+                indication = null,
                 onClick = { actions.onTileClick(tile.id) },
                 onLongClick = { actions.onTileLongClick(tile.id) },
             )
@@ -633,7 +694,16 @@ private fun IosVerticalSlider(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(local.coerceIn(0.03f, 1f))
-                .background(Color.White.copy(alpha = 0.95f))
+                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.98f), Color.White.copy(alpha = 0.82f))))
+                .drawBehind {
+                    // Bright line along the top of the fill, like light catching the surface of the liquid.
+                    drawLine(
+                        Color.White,
+                        Offset(0f, 0f),
+                        Offset(size.width, 0f),
+                        strokeWidth = 2.dp.toPx(),
+                    )
+                }
         )
         Icon(
             icon,

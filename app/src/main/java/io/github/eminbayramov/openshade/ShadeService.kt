@@ -331,7 +331,7 @@ class ShadeService : AccessibilityService(), ShadeActions {
     private fun reveal() {
         covering.value = false
         if (!appearance.value.blur) return
-        val target = (BLUR_DP * resources.displayMetrics.density).toInt()
+        val target = (blurDp() * resources.displayMetrics.density).toInt()
         blurAnimator?.cancel()
         blurAnimator = ValueAnimator.ofInt(0, target).apply {
             duration = REVEAL_MS
@@ -362,6 +362,9 @@ class ShadeService : AccessibilityService(), ShadeActions {
      * Switches the window between interactive (and optionally blurred) and pass-through.
      * [blurRadius] defaults to the full radius, or none while the panel is still covering.
      */
+    /** The iOS style wants a heavier blur so the glass reads as frosted. */
+    private fun blurDp() = if (appearance.value.theme == AppSettings.PanelTheme.IOS) 45 else BLUR_DP
+
     private fun applyPanelFlags(shown: Boolean, blurRadius: Int? = null) {
         val root = panelRoot ?: return
         val params = panelParams ?: return
@@ -369,7 +372,7 @@ class ShadeService : AccessibilityService(), ShadeActions {
         params.flags = (if (shown) SHOWN_FLAGS else HIDDEN_FLAGS) or
             (if (blur) WindowManager.LayoutParams.FLAG_BLUR_BEHIND else 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val full = (BLUR_DP * resources.displayMetrics.density).toInt()
+            val full = (blurDp() * resources.displayMetrics.density).toInt()
             params.blurBehindRadius = when {
                 !blur -> 0
                 blurRadius != null -> blurRadius
