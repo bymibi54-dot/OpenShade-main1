@@ -32,21 +32,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build debug APK
-        shell: bash
-        run: ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
-
-      # Shows the real compiler errors (lines starting with "e:") on the run's Summary page.
-      - name: Show compile errors
-        if: failure()
-        shell: bash
-        run: |
-          grep -E "^e: |What went wrong" -A2 build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done || true
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: build-log
-          path: build.log
+        run: ./gradlew assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
@@ -76,14 +62,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build release APK
-        shell: bash
-        run: ./gradlew assembleRelease --stacktrace --console=plain 2>&1 | tee build.log
-
-      - name: Show compile errors
-        if: failure()
-        shell: bash
-        run: |
-          grep -E "^e: |What went wrong" -A2 build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done || true
+        run: ./gradlew assembleRelease --stacktrace
 
       - name: Rename APK
         run: |
