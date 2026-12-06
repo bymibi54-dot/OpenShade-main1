@@ -4,6 +4,8 @@ import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.Parcel
+import android.os.ResultReceiver
 import android.util.Log
 import io.github.eminbayramov.openshade.BuildConfig
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -80,6 +82,114 @@ object ShizukuShell {
         }
     }
 
+    /** Starts or stops Wi-Fi Hotspot (tethering) via Shizuku without opening Settings. */
+    fun setHotspotEnabled(enabled: Boolean, onDone: (success: Boolean) -> Unit = {}) {
+        if (!isReady) return onDone(false)
+        executor.execute {
+            val ok = runCatching {
+                val pkg = callerPackage()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val connector = privilegedService("tethering", "android.net.ITetheringConnector\$Stub")
+                    val resultBinder = object : Binder() {
+                        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                            if (code == FIRST_CALL_TRANSACTION) {
+                                data.enforceInterface("android.net.IIntResultListener")
+                                return true
+                            }
+                            return super.onTransact(code, data, reply, flags)
+                        }
+                    }
+                    val listener = Class.forName("android.net.IIntResultListener\$Stub")
+                        .getMethod("asInterface", IBinder::class.java)
+                        .invoke(null, resultBinder)
+                    if (enabled) {
+                        val builder = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
+                            .getConstructor(Int::class.javaPrimitiveType)
+                            .newInstance(0)
+                        val request = builder.javaClass.getMethod("build").invoke(builder)
+                        val parcel = request.javaClass.getMethod("getParcel").invoke(request)
+                        val method = connector.javaClass.methods.first { it.name == "startTethering" }
+                        if (method.parameterCount == 4) {
+                            method.invoke(connector, parcel, pkg, null, listener)
+                        } else {
+                            method.invoke(connector, parcel, pkg, listener)
+                        }
+                    } else {
+                        val method = connector.javaClass.methods.first { it.name == "stopTethering" }
+                        if (method.parameterCount == 4) {
+                            method.invoke(connector, 0, pkg, null, listener)
+                        } else {
+                            method.invoke(connector, 0, pkg, listener)
+                        }
+                    }
+                } else {
+                    val cm = privilegedService("connectivity", "android.net.IConnectivityManager\$Stub")
+                    if (enabled) {
+                        val method = cm.javaClass.methods.first { it.name == "startTethering" }
+                        if (method.parameterCount == 4) {
+                            method.invoke(cm, 0, ResultReceiver(null), false, pkg)
+                        } else {
+                            method.invoke(cm, 0, ResultReceiver(null), false)
+                        }
+                    } else {
+                        val method = cm.javaClass.methods.first { it.name == "stopTethering" }
+                        if (method.parameterCount == 2) {
+                            method.invoke(cm, 0, pkg)
+                        } else {
+                            method.invoke(cm, 0)
+                        }
+                    }
+                }
+                true
+            }
+                .onFailure { Log.w(TAG, "setHotspotEnabled($enabled) failed", it) }
+                .getOrDefault(false)
+            onDone(ok)
+        }
+    }
+
+    /** Toggles master auto-sync via IContentService without opening Settings. */
+    fun setMasterSync(enabled: Boolean, onDone: (success: Boolean) -> Unit = {}) {
+        if (!isReady) return onDone(false)
+        executor.execute {
+            val ok = runCatching {
+                val content = privilegedService("content", "android.content.IContentService\$Stub")
+                val asUser = content.javaClass.methods.firstOrNull { it.name == "setMasterSyncAutomaticallyAsUser" }
+                if (asUser != null) {
+                    asUser.invoke(content, enabled, 0)
+                } else {
+                    content.javaClass.getMethod("setMasterSyncAutomatically", Boolean::class.javaPrimitiveType)
+                        .invoke(content, enabled)
+                }
+                true
+            }
+                .onFailure { Log.w(TAG, "setMasterSync($enabled) failed", it) }
+                .getOrDefault(false)
+            onDone(ok)
+        }
+    }
+
+    /** Toggles Night Light (night display) via IColorDisplayManager or secure settings. */
+    fun setNightDisplay(enabled: Boolean, onDone: (success: Boolean) -> Unit = {}) {
+        if (!isReady) return onDone(false)
+        executor.execute {
+            val ok = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val svc = privilegedService("color_display", "android.hardware.display.IColorDisplayManager\$Stub")
+                    svc.javaClass.getMethod("setNightDisplayActivated", Boolean::class.javaPrimitiveType)
+                        .invoke(svc, enabled) as? Boolean ?: true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                onDone(true)
+            } else {
+                run("settings put secure night_display_activated ${if (enabled) 1 else 0}", onDone)
+            }
+        }
+    }
+
     private val newProcess by lazy {
         Shizuku::class.java.getDeclaredMethod(
             "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
@@ -89,14 +199,21 @@ object ShizukuShell {
     private var statusBar: Any? = null
 
     /** IStatusBarService whose transactions run as shell, which holds STATUS_BAR. */
-    private fun statusBarService(): Any = statusBar ?: run {
+    private fun statusBarService(): Any = statusBar ?: statusBarServiceFresh().also { statusBar = it }
+
+    private fun statusBarServiceFresh(): Any =
+        privilegedService("statusbar", "com.android.internal.statusbar.IStatusBarService\$Stub")
+
+    private fun privilegedService(serviceName: String, stubClass: String): Any {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) HiddenApiBypass.addHiddenApiExemptions("L")
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("statusbar"))
-        Class.forName("com.android.internal.statusbar.IStatusBarService\$Stub")
+        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService(serviceName))
+        return Class.forName(stubClass)
             .getMethod("asInterface", IBinder::class.java)
             .invoke(null, binder)!!
-            .also { statusBar = it }
     }
+
+    private fun callerPackage(): String =
+        if (runCatching { Shizuku.getUid() == 0 }.getOrDefault(false)) "android" else "com.android.shell"
 
     private const val DISABLE2_QUICK_SETTINGS = 1
     private const val TAG = "OpenShade"

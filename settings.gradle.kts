@@ -11,6 +11,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // LiquidGlass (QWEA0/Liquid-Glass-Android) is published on JitPack.
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

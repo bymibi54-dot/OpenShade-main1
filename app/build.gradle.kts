@@ -58,4 +58,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.savedstate:savedstate-ktx:1.2.1")
+    // Glass rendering for the iOS 26 panel style (MIT). appcompat comes in through material above.
+    implementation("com.github.QWEA0:liquidglass:v2.0.11")
 }

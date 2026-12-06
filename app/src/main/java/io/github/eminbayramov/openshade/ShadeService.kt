@@ -5,8 +5,12 @@ import android.annotation.SuppressLint
 import android.app.WallpaperManager
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.media.AudioManager
+import android.graphics.Bitmap
 import android.os.BatteryManager
+import android.view.Display
+import java.util.concurrent.Executors
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import kotlin.math.roundToInt
@@ -15,6 +19,7 @@ import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.animation.ValueAnimator
 import android.graphics.Rect
@@ -144,7 +149,7 @@ class ShadeService : AccessibilityService(), ShadeActions {
     private fun updateAppearance() {
         val blur = settings.blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && windowManager.isCrossWindowBlurEnabled
         appearance.value = Appearance(
-            shadeColors(this, settings.colorSource, settings.panelTheme),
+            shadeColors(this, settings.colorSource, settings.panelTheme, settings.materialMode),
             settings.opacity,
             blur,
             settings.panelTheme,
@@ -152,8 +157,21 @@ class ShadeService : AccessibilityService(), ShadeActions {
         if (panelShown) applyPanelFlags(shown = true)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::settings.isInitialized) {
+            updateAppearance()
+            refresh()
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!panelShown || event == null) return
+        if (!panelShown) {
+            // Keeps the iOS style's glass backdrop reasonably fresh; no-op for the other styles.
+            scheduleBackdropCapture()
+            return
+        }
+        if (event == null) return
         when (event.packageName) {
             // Any stock shade that slipped through is closed again.
             SYSTEM_UI -> collapseSystemShade()
@@ -265,6 +283,7 @@ class ShadeService : AccessibilityService(), ShadeActions {
                     look.colors,
                     if (covering.value) 1f else look.opacity,
                     look.theme,
+                    backdrop.value,
                     this@ShadeService,
                 )
                 // Hide the window again once the exit animation has finished.
@@ -362,8 +381,12 @@ class ShadeService : AccessibilityService(), ShadeActions {
      * Switches the window between interactive (and optionally blurred) and pass-through.
      * [blurRadius] defaults to the full radius, or none while the panel is still covering.
      */
-    /** The iOS style wants a heavier blur so the glass reads as frosted. */
-    private fun blurDp() = if (appearance.value.theme == AppSettings.PanelTheme.IOS) 45 else BLUR_DP
+    /** Frosted blur radii for each visual style. */
+    private fun blurDp() = when (appearance.value.theme) {
+        AppSettings.PanelTheme.IOS -> 45
+        AppSettings.PanelTheme.HYPEROS -> 38
+        AppSettings.PanelTheme.MATERIAL -> 36
+    }
 
     private fun applyPanelFlags(shown: Boolean, blurRadius: Int? = null) {
         val root = panelRoot ?: return
@@ -404,7 +427,55 @@ class ShadeService : AccessibilityService(), ShadeActions {
             volume = readVolume(),
             battery = readBattery(),
             vibrate = audio.ringerMode != AudioManager.RINGER_MODE_NORMAL,
+            tileLayout = settings.materialTileLayout,
         )
+    }
+
+    // Backdrop for the iOS style: a downscaled screenshot taken while the panel is hidden, so it never
+    // contains the panel itself. LiquidGlass can only refract views in its own window, and the panel is an
+    // overlay above other apps, so this stands in for "what is behind the glass". Null = gradient fallback.
+    private val backdrop = mutableStateOf<Bitmap?>(null)
+    private val backdropHandler = Handler(Looper.getMainLooper())
+    private val backdropExecutor = Executors.newSingleThreadExecutor()
+    private val backdropRunnable = Runnable { captureBackdrop() }
+    private var lastBackdropAt = 0L
+
+    private fun scheduleBackdropCapture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (appearance.value.theme != AppSettings.PanelTheme.IOS) return
+        backdropHandler.removeCallbacks(backdropRunnable)
+        backdropHandler.postDelayed(backdropRunnable, 600)
+    }
+
+    private fun captureBackdrop() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || panelShown) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBackdropAt < 1500) return
+        lastBackdropAt = now
+        takeScreenshot(Display.DEFAULT_DISPLAY, backdropExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+                val buffer = screenshot.hardwareBuffer
+                try {
+                    val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace) ?: return
+                    // The library draws its backdrop with a software canvas, which rejects hardware bitmaps.
+                    val software = hardware.copy(Bitmap.Config.ARGB_8888, false)
+                    hardware.recycle()
+                    if (software == null) return
+                    val small = Bitmap.createScaledBitmap(
+                        software,
+                        (software.width / BACKDROP_DOWNSCALE).coerceAtLeast(1),
+                        (software.height / BACKDROP_DOWNSCALE).coerceAtLeast(1),
+                        true,
+                    )
+                    if (small !== software) software.recycle()
+                    mainExecutor.execute { backdrop.value = small }
+                } finally {
+                    buffer.close()
+                }
+            }
+
+            override fun onFailure(errorCode: Int) = Unit
+        })
     }
 
     private val audio: AudioManager by lazy { getSystemService(AudioManager::class.java) }
@@ -425,7 +496,10 @@ class ShadeService : AccessibilityService(), ShadeActions {
 
     private fun launch(intent: Intent) {
         onDismiss()
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val flagged = intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(flagged) }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
     }
 
     // endregion
@@ -433,7 +507,17 @@ class ShadeService : AccessibilityService(), ShadeActions {
     // region ShadeActions
 
     override fun onTileClick(id: String) {
-        val intent = tiles.toggle(id) { trigger?.post { refresh() } }
+        val intent = tiles.toggle(
+            id,
+            onChanged = {
+                trigger?.post {
+                    refresh()
+                    if (id == TileController.DARK_MODE) updateAppearance()
+                }
+                if (id == TileController.HOTSPOT) trigger?.postDelayed({ refresh() }, 800)
+            },
+            onFallback = { fallback -> trigger?.post { launch(fallback) } },
+        )
         if (intent != null) {
             launch(intent)
             return
@@ -479,11 +563,36 @@ class ShadeService : AccessibilityService(), ShadeActions {
     override fun onShortcut(id: String) {
         val intent = when (id) {
             "timer" -> Intent(AlarmClock.ACTION_SHOW_TIMERS)
+            "alarms" -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
             "calculator" -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
             "camera" -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            "sound_settings" -> Intent(Settings.ACTION_SOUND_SETTINGS)
             else -> return
         }
-        runCatching { launch(intent) }
+        launch(intent)
+    }
+
+    override fun onGlobalAction(action: String) {
+        val code = when (action) {
+            "screenshot" -> GLOBAL_ACTION_TAKE_SCREENSHOT
+            "lock" -> GLOBAL_ACTION_LOCK_SCREEN
+            "power" -> GLOBAL_ACTION_POWER_DIALOG
+            "home" -> GLOBAL_ACTION_HOME
+            else -> return
+        }
+        onDismiss()
+        val delay = if (action == "screenshot") 240L else 120L
+        trigger?.postDelayed({ performGlobalAction(code) }, delay)
+    }
+
+    override fun onSaveTileLayout(layout: List<AppSettings.TileLayoutEntry>) {
+        settings.materialTileLayout = layout
+        state.value = state.value.copy(tileLayout = layout)
+    }
+
+    override fun onResetTileLayout() {
+        settings.resetMaterialTileLayout()
+        state.value = state.value.copy(tileLayout = settings.materialTileLayout)
     }
 
     override fun onDismiss() {
@@ -496,6 +605,7 @@ class ShadeService : AccessibilityService(), ShadeActions {
         const val REFRESH_MS = 1000L
         const val SYSTEM_UI = "com.android.systemui"
         const val BLUR_DP = 24
+        private const val BACKDROP_DOWNSCALE = 4
         const val COVER_POLL_MS = 100L
         const val REVEAL_DELAY_MS = 250L
         const val REVEAL_MS = 500L

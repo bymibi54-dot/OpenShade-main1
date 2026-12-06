@@ -73,13 +73,14 @@ class MainActivity : ComponentActivity() {
         val settings = remember { AppSettings(this) }
         var colorSource by remember { mutableStateOf(settings.colorSource) }
         var panelTheme by remember { mutableStateOf(settings.panelTheme) }
+        var materialMode by remember { mutableStateOf(settings.materialMode) }
         var opacity by remember { mutableFloatStateOf(settings.opacity) }
         var blur by remember { mutableStateOf(settings.blur) }
         // Bumped on every resume so the checklist reflects permissions granted in Settings.
         var resumeCount by remember { mutableIntStateOf(0) }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeCount++ }
 
-        MaterialTheme(colorScheme = shadeColors(LocalContext.current, colorSource)) {
+        MaterialTheme(colorScheme = shadeColors(LocalContext.current, colorSource, materialMode = materialMode)) {
             val colors = MaterialTheme.colorScheme
             Column(
                 Modifier
@@ -95,6 +96,8 @@ class MainActivity : ComponentActivity() {
                 Appearance(
                     panelTheme = panelTheme,
                     onPanelTheme = { panelTheme = it; settings.panelTheme = it },
+                    materialMode = materialMode,
+                    onMaterialMode = { materialMode = it; settings.materialMode = it },
                     colorSource = colorSource,
                     onColorSource = { colorSource = it; settings.colorSource = it },
                     opacity = opacity,
@@ -110,6 +113,8 @@ class MainActivity : ComponentActivity() {
     private fun Appearance(
         panelTheme: AppSettings.PanelTheme,
         onPanelTheme: (AppSettings.PanelTheme) -> Unit,
+        materialMode: AppSettings.MaterialMode,
+        onMaterialMode: (AppSettings.MaterialMode) -> Unit,
         colorSource: AppSettings.ColorSource,
         onColorSource: (AppSettings.ColorSource) -> Unit,
         opacity: Float,
@@ -142,20 +147,40 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (panelTheme == AppSettings.PanelTheme.MATERIAL) Card {
-            Text("Colors", color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(10.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                val options = listOf(
-                    AppSettings.ColorSource.WALLPAPER to "Wallpaper",
-                    AppSettings.ColorSource.SYSTEM to "System theme",
-                )
-                options.forEachIndexed { index, (source, label) ->
-                    SegmentedButton(
-                        selected = colorSource == source,
-                        onClick = { onColorSource(source) },
-                        shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                    ) { Text(label) }
+        if (panelTheme == AppSettings.PanelTheme.MATERIAL) {
+            Card {
+                Text("Theme mode", color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val modes = listOf(
+                        AppSettings.MaterialMode.LIGHT to "Light",
+                        AppSettings.MaterialMode.DARK to "Dark",
+                        AppSettings.MaterialMode.SYSTEM to "System",
+                    )
+                    modes.forEachIndexed { index, (mode, label) ->
+                        SegmentedButton(
+                            selected = materialMode == mode,
+                            onClick = { onMaterialMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                        ) { Text(label) }
+                    }
+                }
+            }
+            Card {
+                Text("Colors", color = colors.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        AppSettings.ColorSource.WALLPAPER to "Wallpaper",
+                        AppSettings.ColorSource.SYSTEM to "System theme",
+                    )
+                    options.forEachIndexed { index, (source, label) ->
+                        SegmentedButton(
+                            selected = colorSource == source,
+                            onClick = { onColorSource(source) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                        ) { Text(label) }
+                    }
                 }
             }
         }

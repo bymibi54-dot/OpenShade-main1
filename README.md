@@ -87,3 +87,10 @@ The APK is written to `app/build/outputs/apk/debug/`.
 ## License
 
 [GPL-3.0](LICENSE)
+
+## Credits
+
+The iOS 26 panel style draws its glass with [LiquidGlass for Android](https://github.com/QWEA0/Liquid-Glass-Android)
+by QWEA0 (MIT). On Android 13+ it uses the library's GPU lens pipeline, below that its blur pipeline.
+The glass refracts a downscaled screenshot taken by the accessibility service while the panel is hidden
+(Android 11+; kept in memory only). Without it the glass sits on a plain gradient.

@@ -2,11 +2,15 @@
 <!--
   flagRetrieveInteractiveWindows (which needs canRetrieveWindowContent) is used only to
   check whether the stock System UI shade window is on screen; window contents are never read.
+
+  canTakeScreenshot (Android 11+) is used only by the iOS panel style: while the panel is hidden, one
+  downscaled screenshot is kept in memory as the backdrop the glass refracts. It is never saved or sent.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:description="@string/accessibility_description"
     android:notificationTimeout="50" />
